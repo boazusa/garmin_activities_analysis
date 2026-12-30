@@ -10,8 +10,42 @@ from collections import defaultdict
 # CONFIGURATION
 # ============================================================
 
-GARMIN_PERSONAL_API_KEY = "GCDC_28d9a596-d6e8-437c-9cfa-b52ff0ba1349.d071dde5-0321-4bfd-be8a-919a8e046043./MO3JCnI6yfrzrLBTXNp6ZgY/JGEuYXltjvxebVmx60.1561841005"
+import configparser
+from pathlib import Path
 
+
+def load_garmin_api_key():
+    """Load Garmin API key from keys/api_key.ini."""
+
+    script_dir = Path(__file__).resolve().parent
+    key_file = script_dir / "keys" / "api_key.ini"
+
+    if not key_file.exists():
+        raise FileNotFoundError(
+            f"Garmin API key file not found: {key_file}"
+        )
+
+    config = configparser.ConfigParser()
+    config.read(key_file, encoding="utf-8")
+
+    section = "GARMIN_API_KEY"
+    option = "GARMIN_PERSONAL_API_KEY"
+
+    if not config.has_section(section):
+        raise ValueError(f"Missing [{section}] section in api_key.ini")
+
+    if not config.has_option(section, option):
+        raise ValueError(f"Missing {option} in api_key.ini")
+
+    api_key = config.get(section, option).strip()
+
+    if not api_key:
+        raise ValueError("Garmin API key is empty.")
+
+    return api_key
+
+
+GARMIN_PERSONAL_API_KEY = load_garmin_api_key()
 BASE_URL = "https://personal.connectapi.garmin.com"
 
 YEAR = 2024

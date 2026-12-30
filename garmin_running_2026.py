@@ -46,6 +46,7 @@ def load_garmin_api_key():
 
 
 GARMIN_PERSONAL_API_KEY = load_garmin_api_key()
+
 BASE_URL = "https://personal.connectapi.garmin.com"
 
 YEAR = 2024

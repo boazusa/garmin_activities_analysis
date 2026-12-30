@@ -1,0 +1,257 @@
+
+# ============================================================
+# Garmin Running Analysis
+# Python Project - Git Ignore
+# ============================================================
+
+
+# ------------------------------------------------------------
+# 1. Python
+# ------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyd
+*.so
+.Python
+build/
+dist/
+wheels/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+share/python-wheels/
+
+
+# ------------------------------------------------------------
+# 2. Virtual Environments
+# ------------------------------------------------------------
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+.python-version
+
+
+# ------------------------------------------------------------
+# 3. IDE - PyCharm / IntelliJ
+# ------------------------------------------------------------
+.idea/
+*.iml
+*.ipr
+*.iws
+
+
+# ------------------------------------------------------------
+# 4. IDE - VS Code
+# ------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/launch.json
+
+
+# ------------------------------------------------------------
+# 5. Sensitive Information / Credentials
+# ------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
+secret.*
+token.json
+tokens.json
+*.token
+*.secret
+
+# Garmin API credentials
+garmin_credentials.ini
+garmin_config.ini
+garmin_tokens/
+garmin_auth/
+garmin_session/
+
+
+# ------------------------------------------------------------
+# 6. Configuration Files
+# ------------------------------------------------------------
+# Keep example/default configuration templates
+# Ignore local configuration containing personal settings
+config.local.ini
+settings.local.ini
+local_config.json
+
+
+# ------------------------------------------------------------
+# 7. Generated Garmin Data
+# ------------------------------------------------------------
+# Activity exports
+activities/
+garmin_activities/
+garmin_data/
+activity_data/
+exports/
+
+# CSV / Excel generated reports
+*.csv
+*.xlsx
+*.xls
+*.xlsm
+*.ods
+
+# JSON generated data and API responses
+*.json
+!package.json
+!package-lock.json
+!composer.json
+
+# Garmin FIT / GPX / TCX activity files
+*.fit
+*.gpx
+*.tcx
+
+
+# ------------------------------------------------------------
+# 8. Logs
+# ------------------------------------------------------------
+*.log
+logs/
+log/
+*.log.*
+pip-log.txt
+pip-delete-this-directory.txt
+
+
+# ------------------------------------------------------------
+# 9. Temporary Files
+# ------------------------------------------------------------
+*.tmp
+*.temp
+*.bak
+*.old
+*.orig
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+
+# ------------------------------------------------------------
+# 10. Python Testing
+# ------------------------------------------------------------
+.pytest_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+nosetests.xml
+test-results/
+junit.xml
+
+
+# ------------------------------------------------------------
+# 11. Jupyter Notebook
+# ------------------------------------------------------------
+.ipynb_checkpoints/
+profile_default/
+ipython_config.py
+
+
+# ------------------------------------------------------------
+# 12. Type Checking / Linting
+# ------------------------------------------------------------
+.mypy_cache/
+.dmypy.json
+.pyre/
+.pytype/
+.ruff_cache/
+
+
+# ------------------------------------------------------------
+# 13. Packaging
+# ------------------------------------------------------------
+.Python
+MANIFEST
+*.manifest
+*.spec
+
+
+# ------------------------------------------------------------
+# 14. Databases
+# ------------------------------------------------------------
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+
+
+# ------------------------------------------------------------
+# 15. Operating System
+# ------------------------------------------------------------
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Desktop.ini
+
+
+# ------------------------------------------------------------
+# 16. Backup and Archive Files
+# ------------------------------------------------------------
+*.zip
+*.rar
+*.7z
+*.tar
+*.gz
+*.backup
+*.backup.*
+
+# ------------------------------------------------------------
+# 17. Application Runtime
+# ------------------------------------------------------------
+instance/
+runtime/
+cache/
+.cache/
+temp/
+tmp/
+*.pid
+*.seed
+
+
+# ------------------------------------------------------------
+# 18. Documentation Build
+# ------------------------------------------------------------
+site/
+docs/_build/
+
+
+# ------------------------------------------------------------
+# 19. Local Environment
+# ------------------------------------------------------------
+.envrc
+.direnv/
+.npm/
+
+# ------------------------------------------------------------
+# 20. API KEYS AND PASSWORDS
+# ------------------------------------------------------------
+keys/
+old_garmin_code_2024/
+Versions/
+Plots/

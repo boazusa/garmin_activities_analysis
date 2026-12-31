@@ -60,8 +60,14 @@ def copy_project():
             continue
         
         if os.path.isdir(source_path):
-            shutil.copytree(source_path, dest_path)
-            print(f"Copied directory: {item}")
+            if item == 'garmin_reports':
+                shutil.copytree(
+                    source_path, dest_path,
+                    ignore=shutil.ignore_patterns('plots', 'Plots'))
+                print(f"Copied directory: {item} (excluding plots/)")
+            else:
+                shutil.copytree(source_path, dest_path)
+                print(f"Copied directory: {item}")
         else:
             shutil.copy2(source_path, dest_path)
             print(f"Copied file: {item}")

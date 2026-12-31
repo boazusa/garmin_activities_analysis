@@ -1,11 +1,14 @@
 
 import csv
+import os
 import requests
 
 from pathlib import Path
 from datetime import datetime
 from collections import defaultdict
 
+import configparser
+from pathlib import Path
 
 # ============================================================
 # GARMIN RUNNING ANALYSIS
@@ -61,6 +64,14 @@ PAGE_SIZE = 100
 
 OUTPUT_DIR = Path("garmin_reports")
 
+# ==================================================
+# IMPORT SETTINGS
+# ==================================================
+
+# True  = Import only new activities (append mode)
+# False = Rebuild the CSV from scratch (overwrite mode)
+
+IMPORT_ONLY_NEW_ACTIVITIES = True
 
 # ========================= API CLIENT =======================
 
@@ -82,28 +93,81 @@ class GarminClient:
             "personal-api/personal-api-key/token"
         )
 
-        response = self.session.post(
-            url,
-            headers={
-                "Authorization": f"ApiKey {self.api_key}",
-                "Accept": "*/*"
-            },
-            timeout=30
-        )
+        max_retries = 5
 
-        response.raise_for_status()
+        for attempt in range(1, max_retries + 1):
 
-        self.token = response.text.strip()
+            try:
 
-        if not self.token:
-            raise ValueError("Garmin returned an empty access token.")
+                print(
+                    f"\nGarmin authentication "
+                    f"(attempt {attempt}/{max_retries})..."
+                )
 
-        self.session.headers.update({
-            "Authorization": f"Bearer {self.token}",
-            "Accept": "application/json"
-        })
+                response = self.session.post(
+                    url,
+                    headers={
+                        "Authorization": f"ApiKey {self.api_key}",
+                        "Accept": "*/*"
+                    },
+                    timeout=60
+                )
 
-        print("Garmin authentication successful.")
+                response.raise_for_status()
+
+                self.token = response.text.strip()
+
+                if not self.token:
+                    raise ValueError(
+                        "Garmin returned an empty access token."
+                    )
+
+                self.session.headers.update({
+                    "Authorization": f"Bearer {self.token}",
+                    "Accept": "application/json"
+                })
+
+                print("Garmin authentication successful.")
+
+                return
+
+            except requests.exceptions.HTTPError as error:
+
+                status_code = (
+                    error.response.status_code
+                    if error.response is not None else None
+                )
+
+                if status_code not in (500, 502, 503, 504):
+                    raise
+
+                if attempt == max_retries:
+                    raise
+
+                wait_seconds = attempt * 10
+
+                print(
+                    f"Garmin server error: {status_code}. "
+                    f"Retrying in {wait_seconds} seconds..."
+                )
+
+                import time
+                time.sleep(wait_seconds)
+
+            except requests.exceptions.Timeout:
+
+                if attempt == max_retries:
+                    raise
+
+                wait_seconds = attempt * 10
+
+                print(
+                    f"Authentication timeout. "
+                    f"Retrying in {wait_seconds} seconds..."
+                )
+
+                import time
+                time.sleep(wait_seconds)
 
     def get_all_activities(self):
 
@@ -396,6 +460,94 @@ def export_activities_csv(activities):
 
     filename = OUTPUT_DIR / "garmin_all_running_activities.csv"
 
+    # --------------------------------------------------
+    # Determine import mode
+    # --------------------------------------------------
+
+    incremental_mode = (
+        IMPORT_ONLY_NEW_ACTIVITIES
+        and filename.exists()
+    )
+
+    existing_ids = set()
+
+    if incremental_mode:
+
+        print("\nIncremental import mode enabled.")
+        print("Reading existing activities...")
+
+        with open(
+            filename,
+            "r",
+            newline="",
+            encoding="utf-8-sig"
+        ) as file:
+
+            reader = csv.DictReader(file)
+
+            for row in reader:
+
+                activity_id = str(
+                    row.get("activity_id", "")
+                ).strip()
+
+                if activity_id:
+                    existing_ids.add(activity_id)
+
+        print(
+            f"Existing activities in CSV: {len(existing_ids)}"
+        )
+
+    else:
+
+        if IMPORT_ONLY_NEW_ACTIVITIES and not filename.exists():
+
+            print(
+                "\nExisting CSV not found. "
+                "Switching to full import."
+            )
+
+        else:
+
+            print("\nFull import mode enabled.")
+
+        existing_ids = set()
+
+    # --------------------------------------------------
+    # Prepare activities for export
+    # --------------------------------------------------
+
+    new_activities = []
+
+    processed_ids = set()
+
+    for activity in activities:
+
+        activity_id = str(
+            activity.get("activityId", "")
+        ).strip()
+
+        if not activity_id:
+            continue
+
+        # Skip activities already in the CSV
+        if activity_id in existing_ids:
+            continue
+
+        # Prevent duplicates within the current import
+        if activity_id in processed_ids:
+            continue
+
+        processed_ids.add(activity_id)
+
+        new_activities.append(activity)
+
+    print(f"New activities to import: {len(new_activities)}")
+
+    # --------------------------------------------------
+    # CSV columns
+    # --------------------------------------------------
+
     columns = [
         "activity_id",
         "date",
@@ -413,12 +565,19 @@ def export_activities_csv(activities):
         "calories",
         "steps",
         "aerobic_training_effect",
-        "anaerobic_training_effect"
+        "anaerobic_training_effect",
+        "fastestSplit_5000",
+        "fastestSplit_10000",
+        "fastestSplit_21098",
+        "fastestSplit_42195"
     ]
+
+    # Append in incremental mode, otherwise overwrite
+    file_mode = "a" if incremental_mode else "w"
 
     with open(
         filename,
-        "w",
+        file_mode,
         newline="",
         encoding="utf-8-sig"
     ) as file:
@@ -428,9 +587,11 @@ def export_activities_csv(activities):
             fieldnames=columns
         )
 
-        writer.writeheader()
+        # Write header only for a new/full CSV
+        if not incremental_mode:
+            writer.writeheader()
 
-        for activity in activities:
+        for activity in new_activities:
 
             distance = get_number(activity, "distance") or 0
             duration = get_number(activity, "duration") or 0
@@ -455,9 +616,6 @@ def export_activities_csv(activities):
                 ).get("typeKey", ""),
 
                 "distance_km": format_decimal(distance_km),
-
-                # Kept as duration_minutes for compatibility.
-                # Values are formatted as HH:MM:SS strings.
 
                 "duration_minutes": format_duration(duration),
 
@@ -505,8 +663,43 @@ def export_activities_csv(activities):
 
                 "anaerobic_training_effect": format_decimal(
                     get_number(activity, "anaerobicTrainingEffect")
+                ),
+
+                "fastestSplit_5000": (
+                    get_number(activity, "fastestSplit_5000") or 0
+                ),
+
+                "fastestSplit_10000": (
+                    get_number(activity, "fastestSplit_10000") or 0
+                ),
+
+                "fastestSplit_21098": (
+                    get_number(activity, "fastestSplit_21098") or 0
+                ),
+
+                "fastestSplit_42195": (
+                    get_number(activity, "fastestSplit_42195") or 0
                 )
             })
+
+    # --------------------------------------------------
+    # Results
+    # --------------------------------------------------
+
+    if incremental_mode:
+
+        print(
+            f"\nIncremental import completed."
+            f"\nExisting activities preserved: {len(existing_ids)}"
+            f"\nNew activities added: {len(new_activities)}"
+        )
+
+    else:
+
+        print(
+            f"\nFull import completed."
+            f"\nActivities exported: {len(new_activities)}"
+        )
 
     print(f"\nActivities CSV: {filename.resolve()}")
 

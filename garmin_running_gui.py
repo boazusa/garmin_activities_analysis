@@ -705,11 +705,24 @@ class GarminRunningGui(tk.Tk):
         # Place compact, always-visible labels above each result (as in the Runtastic GUI).
         self._place_best_labels(all_points)
         self._best_hover_points = all_points
-        self._best_hover_tip = axes[0].annotate(
-            "", xy=(0, 0), xycoords="data", xytext=(12, 12),
-            textcoords="offset points", ha="left", va="bottom",
-            multialignment="left", fontsize=8.5, color=TEXT_PRIMARY,
-            visible=False, zorder=20,
+        # In fastest-first mode, one tooltip represents the complete rank across
+        # every selected distance (including distances with no result at that rank).
+        self._best_rank_details = {}
+        for rank in range(1, max((len(frame) for frame in self.best_results.values()), default=0) + 1):
+            self._best_rank_details[rank] = {}
+            for key in keys:
+                frame = self.best_results.get(key, pd.DataFrame())
+                match = frame[frame["rank"] == rank] if not frame.empty else frame
+                self._best_rank_details[rank][key] = (
+                    match.iloc[0].to_dict() if not match.empty else None
+                )
+        self._best_hover_axes = axes
+        # Figure-level text is drawn above every panel and is not clipped by an
+        # individual Axes (which previously hid the tooltip beneath the next panel).
+        self._best_hover_tip = self.fig.text(
+            0.0, 0.0, "", transform=self.fig.transFigure,
+            ha="left", va="top", multialignment="left", fontsize=8.5,
+            color=TEXT_PRIMARY, visible=False, zorder=10000, clip_on=False,
             bbox=dict(boxstyle="round,pad=0.55", fc=SURFACE, ec=GRID, alpha=0.98)
         )
         self._hover = (axes, [], None, None)
@@ -912,28 +925,77 @@ class GarminRunningGui(tk.Tk):
             tip = getattr(self, "_best_hover_tip", None)
             if tip is None:
                 return
+
             hit = None
-            if event.inaxes is not None and event.xdata is not None and event.ydata is not None:
-                candidates = []
-                for item in self._best_hover_points:
-                    ax, x, y = item[:3]
-                    if ax is event.inaxes:
-                        dx = abs(x - event.xdata)
-                        dy = abs(y - event.ydata)
-                        candidates.append((dx + dy * 0.02, item))
-                if candidates:
-                    distance, hit = min(candidates, key=lambda pair: pair[0])
-                    if distance >= (0.8 if self.best_order.get() == "rank" else 0.025):
-                        hit = None
-            if hit is not None:
-                ax, x, y, lines = hit[:4]
-                tip.xy = (x, y)
-                tip.set_text("\n".join(line for line in lines if line))
+            if self.best_order.get() == "rank":
+                # Rank is shared across all distance series. Any panel can trigger
+                # the same complete rank tooltip.
+                rank = None
+                if event.inaxes in getattr(self, "_best_hover_axes", []) and event.xdata is not None:
+                    nearest = int(round(float(event.xdata)))
+                    if nearest in self._best_rank_details and abs(event.xdata - nearest) <= 0.48:
+                        rank = nearest
+                if rank is not None:
+                    lines = [f"Rank #{rank}"]
+                    details = self._best_rank_details[rank]
+                    for key in self.best_results:
+                        label = BEST[key][0]
+                        record = details.get(key)
+                        if record is None:
+                            lines.append(f"{label}: -")
+                            continue
+                        speed = (float(record["distance"]) / (float(record["time"]) / 60.0)
+                                 if float(record["time"]) > 0 else np.nan)
+                        lines.extend([
+                            f"{label}:",
+                            f"  Finish time: {_fmt_clock(record['time'])}",
+                            f"  Average speed: {_fmt_speed(speed)}",
+                            f"  Distance: {float(record['distance']):.2f} km",
+                            f"  Date: {pd.Timestamp(record['start']):%Y-%m-%d}",
+                            f"  Activity: {_rtl_display(record.get('activity', '')) or '-'}",
+                        ])
+                    hit = "\n".join(lines)
+            else:
+                # Date coordinates are Matplotlib date numbers (large floats), and
+                # pace/time axes use different units. Compare actual screen pixels
+                # instead of mixing data-coordinate distances.
+                if event.inaxes in getattr(self, "_best_hover_axes", []) and event.x is not None and event.y is not None:
+                    nearest_px = float("inf")
+                    for item in self._best_hover_points:
+                        point_ax, x, y = item[:3]
+                        if point_ax is not event.inaxes:
+                            continue
+                        px, py = point_ax.transData.transform((x, y))
+                        distance_px = float(np.hypot(px - event.x, py - event.y))
+                        if distance_px < nearest_px:
+                            nearest_px, hit_item = distance_px, item
+                    if nearest_px <= 16:
+                        hit = "\n".join(line for line in hit_item[3] if line)
+
+            if hit is not None and event.x is not None and event.y is not None:
+                # Position in figure coordinates so the tooltip floats above all
+                # axes and stays inside the canvas, including in stacked panels.
+                bbox = self.fig.bbox
+                fx = min(max(float(event.x) / bbox.width, 0.02), 0.98)
+                fy = min(max(float(event.y) / bbox.height, 0.02), 0.98)
+                if fx > 0.68:
+                    fx, ha = max(0.02, fx - 0.025), "right"
+                else:
+                    fx, ha = min(0.98, fx + 0.025), "left"
+                if fy > 0.48:
+                    fy, va = max(0.02, fy - 0.025), "top"
+                else:
+                    fy, va = min(0.98, fy + 0.025), "bottom"
+                tip.set_position((fx, fy))
+                tip.set_ha(ha)
+                tip.set_va(va)
+                tip.set_text(hit)
                 tip.set_visible(True)
             else:
                 tip.set_visible(False)
             self.canvas.draw_idle()
             return
+
         if not self._hover:
             return
         axes, lines, tip, picker = self._hover

@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.colors import to_rgb
 from matplotlib.figure import Figure
 
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +42,16 @@ SURFACE = "#ffffff"
 TEXT_PRIMARY = "#191919"
 TEXT_SECONDARY = "#666666"
 GRID = "#e6e6e6"
+
+# GUI theme palette
+BG = "#f3f5f9"
+INK = "#17202b"
+MUTED = "#64748b"
+BORDER = "#dbe2ea"
+ACCENT = "#2563eb"
+ACCENT_HOVER = "#1d4ed8"
+ACCENT_SOFT = "#e8effd"
+ACCENT_DARK = "#1e40af"
 
 DIST_FILE_NAMES = {
     "best_5k": "5K",
@@ -138,6 +149,32 @@ def style_ax(ax):
     ax.tick_params(colors=TEXT_SECONDARY, labelsize=9)
     ax.grid(axis="y", color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
+
+
+def _bar_gradient(color, count):
+    """`count` colours from a light tint to a deep shade of `color`."""
+    if count <= 1:
+        return [color]
+    base = np.array(to_rgb(color))
+    light = base * 0.30 + 0.70
+    dark = base * 0.72
+    t = np.linspace(0.0, 1.0, count)[:, None]
+    return [tuple(light + (dark - light) * ti) for ti in t]
+
+
+def _rank_gradient(color, values):
+    """Colours by ascending value: best (lowest) gets the lightest shade.
+
+    Equal values share a colour; a single distinct value yields one colour.
+    """
+    values = np.asarray(values, dtype=float)
+    values = np.where(np.isnan(values), np.inf, values)
+    unique = np.unique(values)
+    if len(unique) <= 1:
+        return [color] * len(values)
+    stops = _bar_gradient(color, len(unique))
+    rank_of = {value: i for i, value in enumerate(unique)}
+    return [stops[rank_of[value]] for value in values]
 
 
 def yearly_summary(runs, start_year, end_year):
@@ -510,7 +547,8 @@ class FigureFactory:
         fig, ax = new_figure(max(13, len(frame) * 0.38 + 7), 8)
         x = np.arange(len(frame))
         times = frame["time"].astype(float).to_numpy()
-        ax.bar(x, times, width=0.66, color=BEST[key][2], edgecolor=SURFACE,
+        ax.bar(x, times, width=0.66,
+               color=_rank_gradient(BEST[key][2], times), edgecolor=SURFACE,
                linewidth=1.0, alpha=0.92)
         ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _p: fmt_hhmmss(v)))
         ax.set_ylim(0, times.max() * 1.38 if times.max() else 1)
@@ -572,8 +610,9 @@ class FigureFactory:
                 frame = frame.sort_values("time")
             x = np.arange(len(frame))
             times = frame["time"].astype(float).to_numpy()
-            ax.bar(x, times, width=0.66, color=BEST[key][2], edgecolor=SURFACE,
-                   linewidth=1.0, alpha=0.92)
+            ax.bar(x, times, width=0.66,
+                   color=_rank_gradient(BEST[key][2], times),
+                   edgecolor=SURFACE, linewidth=1.0, alpha=0.92)
             ax.yaxis.set_major_formatter(
                 plt.FuncFormatter(lambda v, _p: fmt_hhmmss(v)))
             ax.set_ylim(0, times.max() * 1.38 if times.max() else 1)
@@ -641,6 +680,19 @@ class FigureFactory:
         table["pace"] = (table["duration_min"] / table["distance"]).where(has_data)
         return table, labels, x_title
 
+    def _period_stats(self, year, month, table):
+        """Period title plus total run time / average pace for activity plots."""
+        period = f"Year {year}" if month is None else \
+            f"{calendar.month_name[month]} {year}"
+        if table.empty:
+            return period, "0:00:00", "-"
+        distance = float(table["distance"].sum())
+        duration_min = float(table["duration_min"].sum())
+        total_time = fmt_hhmmss(duration_min)
+        avg_pace = (f"{fmt_pace(duration_min / distance)} min/km"
+                    if distance > 0 else "-")
+        return period, total_time, avg_pace
+
     def activity_single(self, metric_key, year, month):
         title, ylabel, unit, color, agg_kind, column, fmt_kind = ACTIVITY_METRICS[metric_key]
         table, labels, x_title = self.activity_table(year, month)
@@ -650,7 +702,8 @@ class FigureFactory:
             ax.text(0.5, 0.5, "No activities in this period", ha="center",
                     va="center", fontsize=14, color=TEXT_SECONDARY)
             base = f"activity_{year}_{metric_key}_histogram_plot"
-            return base, f"{title} — {x_title}", fig
+            period, _time, _pace = self._period_stats(year, month, table)
+            return base, f"{title} — {period}", fig
         x = np.arange(len(table))
         values = table[column].astype(float)
         period_label = f"{year}" if month is None else f"{year}-{month:02d}"
@@ -662,15 +715,16 @@ class FigureFactory:
             ax.plot(xv, yv, color=color,
                     linewidth=2.1, marker="o", markersize=5,
                     markeredgecolor=SURFACE, markeredgewidth=1.2)
-            for xi, yi, (_, trow) in zip(xv, yv, table.loc[mask].iterrows()):
-                if pd.isna(yi):
-                    continue
-                ax.text(xi, yi,
-                        _activity_label(metric_key, yi, trow["duration_min"],
-                                        trow["pace"]),
-                        ha="center", va="bottom",
-                        fontsize=6.5 if len(labels) > 15 else 7.5,
-                        color=TEXT_PRIMARY, fontweight="bold")
+            if metric_key != "vo2_max":
+                for xi, yi, (_, trow) in zip(xv, yv, table.loc[mask].iterrows()):
+                    if pd.isna(yi):
+                        continue
+                    ax.text(xi, yi,
+                            _activity_label(metric_key, yi, trow["duration_min"],
+                                            trow["pace"]),
+                            ha="center", va="bottom",
+                            fontsize=6.5 if len(labels) > 15 else 7.5,
+                            color=TEXT_PRIMARY, fontweight="bold")
             if metric_key == "pace":
                 ax.invert_yaxis()
                 ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _p: fmt_pace(v)))
@@ -701,8 +755,11 @@ class FigureFactory:
         total_value = fmt_number(
             float(values.sum() if agg_kind == "sum" else values.mean()), fmt_kind
         )
-        ax.set_title(f"{title} — {x_title}\nTotal: {total_value}", loc="left",
-                     color=TEXT_PRIMARY, fontsize=13, fontweight="bold")
+        period, total_time, avg_pace = self._period_stats(year, month, table)
+        ax.set_title(f"{title} — {period}\n"
+                     f"Total: {total_value} · Time {total_time} · Pace {avg_pace}",
+                     loc="left", color=TEXT_PRIMARY, fontsize=13,
+                     fontweight="bold")
         fig.subplots_adjust(left=0.08, right=0.98, top=0.86, bottom=0.16)
         if metric_key == "distance" and month is None:
             base = f"{year}_running_activities"
@@ -735,14 +792,15 @@ class FigureFactory:
             ax.plot(xv, yv, color=color,
                     linewidth=2.0, marker="o", markersize=4,
                     markeredgecolor=SURFACE, markeredgewidth=1.0)
-            for xi, yi, (_, trow) in zip(xv, yv, table.loc[mask].iterrows()):
-                if pd.isna(yi):
-                    continue
-                ax.text(xi, yi,
-                        _activity_label(key, yi, trow["duration_min"], trow["pace"]),
-                        ha="center", va="bottom",
-                        fontsize=6.5 if len(labels) > 15 else 7,
-                        color=TEXT_PRIMARY, fontweight="bold")
+            if key != "vo2_max":
+                for xi, yi, (_, trow) in zip(xv, yv, table.loc[mask].iterrows()):
+                    if pd.isna(yi):
+                        continue
+                    ax.text(xi, yi,
+                            _activity_label(key, yi, trow["duration_min"], trow["pace"]),
+                            ha="center", va="bottom",
+                            fontsize=6.5 if len(labels) > 15 else 7,
+                            color=TEXT_PRIMARY, fontweight="bold")
             if key == "pace":
                 ax.invert_yaxis()
                 ax.yaxis.set_major_formatter(
@@ -755,7 +813,9 @@ class FigureFactory:
                                      ha="right" if len(labels) > 15 else "center")
             axes[-1].set_xlabel(x_title, color=TEXT_SECONDARY)
         period_label = f"{year}" if month is None else f"{year}-{month:02d}"
-        fig.suptitle(f"Activity metrics — {x_title} — line charts",
+        period, total_time, avg_pace = self._period_stats(year, month, table)
+        fig.suptitle(f"Activity metrics — {period} — line charts\n"
+                     f"Total time {total_time} · Avg pace {avg_pace}",
                      color=TEXT_PRIMARY, fontsize=14, fontweight="bold")
         fig.subplots_adjust(left=0.13, right=0.98, top=0.90, bottom=0.08,
                             hspace=0.35)
@@ -811,74 +871,224 @@ class GarminPlotDesignerGui(tk.Tk):
         self.runs = pd.DataFrame()
         self.factory = None
         self.preview_specs = []
-        self.preview_canvases = []
         self.preview_figs = []
+        self.preview_index = 0
+        self.preview_canvas = None
+        self.preview_fig = None
+        self._shown_fig = None
+        self._orig_sizes = {}
         self._build_controls()
         self._load(lambda: load_csv(DEFAULT_CSV), DEFAULT_CSV)
+        # Freeze the toplevel's requested size so plot redraws never make the
+        # window manager re-assert the geometry (the drag/resize snap-back).
+        self.update_idletasks()
+        self.pack_propagate(False)
 
     # ------------------------------------------------------------------ layout
+    def _apply_style(self):
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(".", background=BG, foreground=INK,
+                        font=("Segoe UI", 9))
+        style.configure("TFrame", background=BG)
+        style.configure("TLabel", background=BG, foreground=INK)
+        style.configure("TButton", padding=(10, 5), background=SURFACE,
+                        foreground=INK, bordercolor=BORDER,
+                        lightcolor=BORDER, darkcolor=BORDER)
+        style.map("TButton",
+                  background=[("active", ACCENT_SOFT),
+                              ("pressed", ACCENT_SOFT)],
+                  foreground=[("disabled", MUTED)])
+        style.configure("Accent.TButton", background=ACCENT,
+                        foreground="#ffffff", padding=(14, 6),
+                        font=("Segoe UI", 9, "bold"), bordercolor=ACCENT,
+                        lightcolor=ACCENT, darkcolor=ACCENT)
+        style.map("Accent.TButton",
+                  background=[("active", ACCENT_HOVER),
+                              ("pressed", ACCENT_HOVER)],
+                  foreground=[("disabled", "#cbd5e1")])
+        style.configure("TCheckbutton", background=BG, foreground=INK)
+        style.map("TCheckbutton", background=[("active", BG)])
+        style.configure("TRadiobutton", background=BG, foreground=INK)
+        style.map("TRadiobutton", background=[("active", BG)])
+        style.configure("TCombobox", padding=3, fieldbackground=SURFACE,
+                        background=SURFACE, arrowcolor=INK)
+        style.map("TCombobox", fieldbackground=[("readonly", SURFACE)])
+        style.configure("TSpinbox", padding=3, fieldbackground=SURFACE,
+                        background=SURFACE, arrowcolor=INK)
+        style.configure("TEntry", padding=4, fieldbackground=SURFACE)
+        style.configure("TLabelframe", background=BG, bordercolor=BORDER,
+                        lightcolor=BORDER, darkcolor=BORDER, borderwidth=1)
+        style.configure("TLabelframe.Label", background=BG, foreground=MUTED,
+                        font=("Segoe UI", 9, "bold"))
+        style.configure("TScrollbar", background="#e2e8f0", troughcolor=BG,
+                        bordercolor=BORDER, arrowcolor=INK)
+        style.configure("Vertical.TScrollbar", background="#e2e8f0",
+                        troughcolor=BG, bordercolor=BORDER)
+        style.configure("Horizontal.TScrollbar", background="#e2e8f0",
+                        troughcolor=BG, bordercolor=BORDER)
+
+    def _pushed_buttons(self, parent, variable, options, command, bold=False):
+        """Radio-style selector rendered as pushed buttons."""
+        holder = ttk.Frame(parent)
+        holder.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        font = ("Segoe UI", 10, "bold") if bold else ("Segoe UI", 9)
+        buttons = []
+        for text, value in options:
+            button = tk.Button(
+                holder, text=text, font=font, bd=1, padx=14, pady=5,
+                cursor="hand2",
+                command=lambda v=value: self._push_select(
+                    variable, v, buttons, command))
+            button.pack(side=tk.LEFT, padx=(0, 6))
+            buttons.append((button, value))
+        self._restyle_push(variable, buttons)
+        return buttons
+
+    def _push_select(self, variable, value, buttons, command):
+        variable.set(value)
+        self._restyle_push(variable, buttons)
+        command()
+
+    def _restyle_push(self, variable, buttons):
+        current = variable.get()
+        for button, value in buttons:
+            active = value == current
+            button.configure(
+                bg=ACCENT if active else SURFACE,
+                fg="#ffffff" if active else INK,
+                activebackground=ACCENT if active else ACCENT_SOFT,
+                activeforeground="#ffffff" if active else INK,
+                relief="sunken" if active else "raised",
+                highlightthickness=0)
+
     def _build_controls(self):
-        top = ttk.Frame(self, padding=(10, 8))
-        top.pack(side=tk.TOP, fill=tk.X)
-        ttk.Button(top, text="Open Garmin CSV…", command=self._open_csv).pack(side=tk.LEFT)
-        ttk.Button(top, text="Generate plot", command=self.generate).pack(side=tk.LEFT, padx=8)
-        ttk.Button(top, text="Open output folder", command=self.open_output_folder).pack(side=tk.LEFT)
-        ttk.Button(top, text="Clear log", command=self.clear_log).pack(side=tk.LEFT, padx=8)
+        self.configure(bg=BG)
+        self._apply_style()
+
+        header = tk.Frame(self, bg=BG)
+        header.pack(side=tk.TOP, fill=tk.X, padx=16, pady=(14, 8))
+        titles = tk.Frame(header, bg=BG)
+        titles.pack(side=tk.LEFT)
+        tk.Label(titles, text="Garmin Plot Designer", bg=BG, fg=INK,
+                 font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        tk.Label(titles, text="Running activity report plots",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w")
         self.status = tk.StringVar(value="Loading…")
-        ttk.Label(top, textvariable=self.status, foreground=TEXT_SECONDARY).pack(side=tk.LEFT, padx=12)
+        tk.Label(header, textvariable=self.status, bg=ACCENT_SOFT, fg=ACCENT_DARK,
+                 font=("Segoe UI", 9, "bold"), padx=12, pady=5).pack(side=tk.RIGHT)
 
-        settings = ttk.Frame(self, padding=(10, 0, 10, 4))
-        settings.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(settings, text="Output folder").pack(side=tk.LEFT)
+        toolbar = ttk.Frame(self, padding=(16, 2, 16, 0))
+        toolbar.pack(side=tk.TOP, fill=tk.X)
+        ttk.Button(toolbar, text="Open Garmin CSV…",
+                   command=self._open_csv).pack(side=tk.LEFT)
+        ttk.Button(toolbar, text="Generate plots", style="Accent.TButton",
+                   command=self.generate).pack(side=tk.LEFT, padx=8)
+        ttk.Button(toolbar, text="Open output folder",
+                   command=self.open_output_folder).pack(side=tk.LEFT)
+
+        out = ttk.Frame(self, padding=(16, 8, 16, 0))
+        out.pack(side=tk.TOP, fill=tk.X)
+        ttk.Label(out, text="Output folder", foreground=MUTED).pack(side=tk.LEFT)
         self.output_path = tk.StringVar(value=DEFAULT_OUTPUT_DIR)
-        ttk.Entry(settings, textvariable=self.output_path, width=52).pack(side=tk.LEFT, padx=(4, 6))
-        ttk.Button(settings, text="Browse…", command=self.browse_output).pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Label(settings, text="Format").pack(side=tk.LEFT)
+        ttk.Entry(out, textvariable=self.output_path).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 6))
+        ttk.Button(out, text="Browse…", command=self.browse_output).pack(side=tk.LEFT)
+        ttk.Label(out, text="Format", foreground=MUTED).pack(
+            side=tk.LEFT, padx=(14, 4))
         self.file_format = tk.StringVar(value="jpg")
-        ttk.Combobox(settings, textvariable=self.file_format, width=5,
-                     values=["jpg", "png", "svg"], state="readonly").pack(side=tk.LEFT, padx=(4, 0))
+        ttk.Combobox(out, textvariable=self.file_format, width=5,
+                     values=["jpg", "png", "svg"],
+                     state="readonly").pack(side=tk.LEFT)
 
-        modes = ttk.LabelFrame(self, text="Plot mode", padding=6)
-        modes.pack(side=tk.TOP, fill=tk.X, padx=10, pady=(0, 4))
+        modes = ttk.LabelFrame(self, text="Plot type", padding=8)
+        modes.pack(side=tk.TOP, fill=tk.X, padx=16, pady=(10, 4))
         self.mode = tk.StringVar(value="yearly")
-        for text, value in (("• Yearly attribute plots", "yearly"),
-                            ("• Distance result plots", "distance"),
-                            ("• Activity plots", "activity")):
-            ttk.Radiobutton(modes, text=text, value=value, variable=self.mode,
-                            command=self._on_mode).pack(side=tk.LEFT, padx=12)
+        self._mode_buttons = self._pushed_buttons(
+            modes, self.mode,
+            (("Yearly attributes", "yearly"),
+             ("Distance results", "distance"),
+             ("Activity", "activity")),
+            self._on_mode, bold=True)
 
-        self.param_frame = ttk.LabelFrame(self, text="Parameters", padding=6)
-        self.param_frame.pack(side=tk.TOP, fill=tk.X, padx=10, pady=(0, 4))
+        self.param_frame = ttk.LabelFrame(self, text="Parameters", padding=8)
+        self.param_frame.pack(side=tk.TOP, fill=tk.X, padx=16, pady=(0, 6))
         self._build_params()
 
-        preview_frame = ttk.LabelFrame(self, text="Preview", padding=4)
-        preview_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=10, pady=(0, 4))
-        self.preview_canvas = tk.Canvas(preview_frame, bg=SURFACE,
-                                        highlightthickness=0)
-        preview_scroll = ttk.Scrollbar(preview_frame, orient=tk.VERTICAL,
-                                       command=self.preview_canvas.yview)
-        self.preview_canvas.configure(yscrollcommand=preview_scroll.set)
-        preview_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.preview_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.preview_inner = ttk.Frame(self.preview_canvas)
-        self.preview_canvas.create_window((0, 0), window=self.preview_inner,
-                                          anchor="nw")
-        self.preview_inner.bind("<Configure>", self._on_preview_configure)
-        self.preview_canvas.bind("<MouseWheel>", self._on_preview_wheel)
+        preview_frame = ttk.LabelFrame(self, text="Preview", padding=6)
+        preview_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True,
+                           padx=16, pady=(0, 6))
+        bar = ttk.Frame(preview_frame)
+        bar.pack(side=tk.TOP, fill=tk.X, pady=(0, 6))
+        self.btn_prev = ttk.Button(bar, text="‹", width=4,
+                                   command=self._show_prev)
+        self.btn_prev.pack(side=tk.LEFT)
+        self.btn_next = ttk.Button(bar, text="›", width=4,
+                                   command=self._show_next)
+        self.btn_next.pack(side=tk.LEFT, padx=(4, 0))
+        self.preview_title = tk.Label(bar, text="", bg=BG, fg=INK,
+                                      font=("Segoe UI", 10, "bold"))
+        self.preview_title.pack(side=tk.LEFT, padx=10)
+        self.preview_counter = tk.Label(bar, text="", bg=BG, fg=MUTED,
+                                        font=("Segoe UI", 9))
+        self.preview_counter.pack(side=tk.RIGHT)
+        self.preview_holder = tk.Frame(preview_frame, bg=SURFACE,
+                                       highlightthickness=1,
+                                       highlightbackground=BORDER,
+                                       highlightcolor=ACCENT)
+        self.preview_holder.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        # The fitted figure must not push the window bigger on every redraw.
+        self.preview_holder.pack_propagate(False)
 
-        log_frame = ttk.LabelFrame(self, text="Log", padding=4)
-        log_frame.pack(side=tk.TOP, fill=tk.X, padx=10, pady=(0, 10))
-        self.log = tk.Text(log_frame, height=6, wrap="word", font=("Consolas", 9))
-        log_scroll = ttk.Scrollbar(log_frame, orient=tk.VERTICAL, command=self.log.yview)
-        self.log.configure(yscrollcommand=log_scroll.set)
-        log_scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        self.log.pack(fill=tk.BOTH, expand=True)
+        status_bar = tk.Frame(self, bg="#eef1f6", height=24)
+        status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+        tk.Label(status_bar, text="Garmin Plot Designer · matplotlib / Tkinter",
+                 bg="#eef1f6", fg=MUTED,
+                 font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=10, pady=2)
 
-    def _on_preview_configure(self, event):
-        self.preview_canvas.configure(scrollregion=self.preview_canvas.bbox("all"))
+    # ------------------------------------------------------------- preview
+    def _show_prev(self):
+        if len(self.preview_specs) > 1:
+            self.preview_index = (self.preview_index - 1) % len(self.preview_specs)
+            self._show_current()
 
-    def _on_preview_wheel(self, event):
-        self.preview_canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+    def _show_next(self):
+        if len(self.preview_specs) > 1:
+            self.preview_index = (self.preview_index + 1) % len(self.preview_specs)
+            self._show_current()
+
+    def _show_current(self):
+        if not self.preview_specs:
+            for child in self.preview_holder.winfo_children():
+                child.destroy()
+            self.preview_canvas = None
+            self._shown_fig = None
+            return
+        self.preview_index %= len(self.preview_specs)
+        base, title, fig = self.preview_specs[self.preview_index]
+        self.preview_title.configure(text=title)
+        self.preview_counter.configure(
+            text=f"{self.preview_index + 1} / {len(self.preview_specs)}")
+        state = "normal" if len(self.preview_specs) > 1 else "disabled"
+        self.btn_prev.configure(state=state)
+        self.btn_next.configure(state=state)
+        if self.preview_canvas is not None and self._shown_fig is fig:
+            self.preview_canvas.draw_idle()
+            return
+        for child in self.preview_holder.winfo_children():
+            child.destroy()
+        self._orig_sizes.setdefault(fig, fig.get_size_inches())
+        canvas = FigureCanvasTkAgg(fig, master=self.preview_holder)
+        # fill/expand + TkAgg's <Configure> handler stretch the figure to the
+        # available space, so the plot always fills the preview area.
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+        canvas.draw()
+        self.preview_canvas = canvas
+        self.preview_fig = fig
+        self._shown_fig = fig
 
     def _build_params(self):
         for child in self.param_frame.winfo_children():
@@ -894,13 +1104,16 @@ class GarminPlotDesignerGui(tk.Tk):
 
     def _year_combos(self, parent):
         ttk.Label(parent, text="Years").pack(side=tk.LEFT)
-        self.start_year = tk.StringVar()
-        self.end_year = tk.StringVar()
+        if not hasattr(self, "start_year"):
+            self.start_year = tk.StringVar()
+        if not hasattr(self, "end_year"):
+            self.end_year = tk.StringVar()
         values = self._year_values()
         start_box = ttk.Combobox(parent, textvariable=self.start_year, width=6,
                                  values=values, state="readonly")
         end_box = ttk.Combobox(parent, textvariable=self.end_year, width=6,
                                values=values, state="readonly")
+        self._year_boxes = (start_box, end_box)
         start_box.pack(side=tk.LEFT, padx=(4, 2))
         ttk.Label(parent, text="to").pack(side=tk.LEFT)
         end_box.pack(side=tk.LEFT, padx=(2, 10))
@@ -936,11 +1149,12 @@ class GarminPlotDesignerGui(tk.Tk):
         top = ttk.Frame(self.param_frame)
         top.pack(fill=tk.X)
         self._year_combos(top)
-        ttk.Label(top, text="Scope").pack(side=tk.LEFT, padx=(8, 2))
-        self.best_scope = tk.StringVar(value="both")
-        for text, value in (("All-time", "all"), ("Per year", "year"), ("Both", "both")):
-            ttk.Radiobutton(top, text=text, value=value, variable=self.best_scope,
-                            command=self.refresh_preview).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(top, text="Scope", foreground=MUTED).pack(side=tk.LEFT, padx=(8, 2))
+        self.best_scope = tk.StringVar(value="all")
+        self._scope_buttons = self._pushed_buttons(
+            top, self.best_scope,
+            (("All-time", "all"), ("Per year", "year")),
+            self.refresh_preview)
         ttk.Label(top, text="Top N all / year").pack(side=tk.LEFT, padx=(8, 2))
         self.top_n_all = tk.StringVar(value="10")
         self.top_n_year = tk.StringVar(value="3")
@@ -949,6 +1163,7 @@ class GarminPlotDesignerGui(tk.Tk):
             spin.pack(side=tk.LEFT, padx=(2, 8))
             spin.bind("<Return>", lambda _e: self.refresh_preview())
             spin.bind("<FocusOut>", lambda _e: self.refresh_preview())
+            self._watch_spin(var)
 
         checks = ttk.Frame(self.param_frame)
         checks.pack(fill=tk.X, pady=(6, 0))
@@ -963,19 +1178,17 @@ class GarminPlotDesignerGui(tk.Tk):
             ttk.Checkbutton(cell, text=BEST[key][0], variable=var,
                             command=self.refresh_preview).pack(side=tk.LEFT)
         ttk.Label(self.param_frame,
-                  text="One distance = histogram; multiple = pace line chart",
-                  foreground=TEXT_SECONDARY).pack(anchor="w", pady=(4, 0))
+                  text="One distance = one plot · multiple = stacked histograms",
+                  foreground=MUTED).pack(anchor="w", pady=(4, 0))
 
     def _build_activity_params(self):
         row = ttk.Frame(self.param_frame)
         row.pack(fill=tk.X)
         self.activity_granularity = tk.StringVar(value="year")
-        ttk.Radiobutton(row, text="• Yearly months", value="year",
-                        variable=self.activity_granularity,
-                        command=self._on_activity_granularity).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Radiobutton(row, text="• Monthly days", value="month",
-                        variable=self.activity_granularity,
-                        command=self._on_activity_granularity).pack(side=tk.LEFT, padx=(0, 14))
+        self._granularity_buttons = self._pushed_buttons(
+            row, self.activity_granularity,
+            (("Yearly months", "year"), ("Monthly days", "month")),
+            self._on_activity_granularity)
 
         ttk.Label(row, text="Year").pack(side=tk.LEFT)
         self.activity_year = tk.StringVar()
@@ -983,6 +1196,7 @@ class GarminPlotDesignerGui(tk.Tk):
                                 values=self._year_values(), state="readonly")
         year_box.pack(side=tk.LEFT, padx=(4, 8))
         year_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh_preview())
+        self._activity_year_box = year_box
         year_values = self._year_values()
         if year_values:
             self.activity_year.set(year_values[-1])
@@ -992,8 +1206,14 @@ class GarminPlotDesignerGui(tk.Tk):
         self.activity_month_box = ttk.Combobox(
             row, textvariable=self.activity_month, width=6, values=MONTH_NAMES,
             state="readonly")
-        self.activity_month_box.pack(side=tk.LEFT, padx=(4, 14))
+        self.activity_month_box.pack(side=tk.LEFT, padx=(4, 10))
         self.activity_month_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh_preview())
+
+        ttk.Label(row, text="Period").pack(side=tk.LEFT)
+        ttk.Button(row, text="‹", width=3,
+                   command=lambda: self._activity_step(-1)).pack(side=tk.LEFT)
+        ttk.Button(row, text="›", width=3,
+                   command=lambda: self._activity_step(1)).pack(side=tk.LEFT, padx=(2, 12))
 
         ttk.Label(row, text="Longest N").pack(side=tk.LEFT)
         self.longest_n = tk.StringVar(value="5")
@@ -1001,6 +1221,7 @@ class GarminPlotDesignerGui(tk.Tk):
         spin.pack(side=tk.LEFT, padx=(4, 4))
         spin.bind("<Return>", lambda _e: self.refresh_preview())
         spin.bind("<FocusOut>", lambda _e: self.refresh_preview())
+        self._watch_spin(self.longest_n)
         self.include_longest = tk.BooleanVar(value=False)
         ttk.Checkbutton(row, text="Include longest-runs histogram", variable=self.include_longest,
                         command=self.refresh_preview).pack(side=tk.LEFT, padx=(6, 14))
@@ -1019,7 +1240,7 @@ class GarminPlotDesignerGui(tk.Tk):
                             command=self.refresh_preview).pack(side=tk.LEFT)
         ttk.Label(self.param_frame,
                   text="One metric = histogram; multiple = line charts",
-                  foreground=TEXT_SECONDARY).pack(anchor="w", pady=(4, 0))
+                  foreground=MUTED).pack(anchor="w", pady=(4, 0))
         self._on_activity_granularity()
 
     # ------------------------------------------------------------------ data
@@ -1049,11 +1270,16 @@ class GarminPlotDesignerGui(tk.Tk):
         if hasattr(self, "start_year"):
             self.start_year.set(values[0])
             self.end_year.set(values[-1])
+        if getattr(self, "_year_boxes", None):
+            for box in self._year_boxes:
+                if box.winfo_exists():
+                    box.configure(values=values)
         if hasattr(self, "activity_year"):
             self.activity_year.set(values[-1])
-        self.status.set(f"{len(runs):,} activities, {years[0]}–{years[-1]}  ·  "
-                        f"{os.path.basename(source)}")
-        self.log_line(f"Loaded {len(runs):,} activities from {source}")
+            if getattr(self, "_activity_year_box", None) \
+                    and self._activity_year_box.winfo_exists():
+                self._activity_year_box.configure(values=values)
+        self.status.set(f"{len(runs):,} activities · {years[0]}–{years[-1]}")
         self.refresh_preview()
 
     def _selected_years(self):
@@ -1080,9 +1306,41 @@ class GarminPlotDesignerGui(tk.Tk):
     def _on_mode(self):
         self._build_params()
 
+    def _watch_spin(self, var):
+        """Refresh the preview when a spinbox value changes (arrow clicks included)."""
+        job = {"id": None}
+
+        def _on_change(*_args):
+            if job["id"] is not None:
+                self.after_cancel(job["id"])
+            job["id"] = self.after(400, self.refresh_preview)
+
+        var.trace_add("write", _on_change)
+
     def _on_activity_granularity(self):
         monthly = self.activity_granularity.get() == "month"
         self.activity_month_box.configure(state="readonly" if monthly else "disabled")
+        self.refresh_preview()
+
+    def _activity_step(self, delta):
+        """Step the activity period: years in yearly mode, months in daily mode."""
+        try:
+            years = [int(y) for y in self._year_values()]
+        except (ValueError, tk.TclError):
+            years = []
+        if not years:
+            return
+        if self.activity_granularity.get() == "month":
+            year = self._selected_activity_year()
+            month = self._selected_month_number()
+            lo, hi = years[0] * 12, years[-1] * 12 + 11
+            index = max(lo, min(hi, year * 12 + month - 1 + delta))
+            new_year, month_index = divmod(index, 12)
+            self.activity_year.set(str(new_year))
+            self.activity_month.set(MONTH_NAMES[month_index])
+        else:
+            year = self._selected_activity_year()
+            self.activity_year.set(str(max(years[0], min(years[-1], year + delta))))
         self.refresh_preview()
 
     def browse_output(self):
@@ -1094,14 +1352,6 @@ class GarminPlotDesignerGui(tk.Tk):
         path = self.output_path.get().strip() or DEFAULT_OUTPUT_DIR
         os.makedirs(path, exist_ok=True)
         os.startfile(path)
-
-    def clear_log(self):
-        self.log.delete("1.0", tk.END)
-
-    def log_line(self, text):
-        self.log.insert(tk.END, f"{datetime.now():%H:%M:%S}  {text}\n")
-        self.log.see(tk.END)
-        self.update_idletasks()
 
     # ------------------------------------------------------------------ specs
     def build_outputs(self):
@@ -1125,17 +1375,13 @@ class GarminPlotDesignerGui(tk.Tk):
             start, end = self._selected_years()
             n_all = self._int(self.top_n_all, 10)
             n_year = self._int(self.top_n_year, 3)
-            scopes = ["all", "year"] if self.best_scope.get() == "both" else [self.best_scope.get()]
-            for scope in scopes:
-                if len(keys) == 1:
-                    count = n_all if scope == "all" else n_year
-                    spec = self.factory.best_single(keys[0], scope, start, end, count)
-                    if spec:
-                        specs.append(spec)
-                else:
-                    spec = self.factory.best_multi(keys, scope, start, end, n_all, n_year)
-                    if spec:
-                        specs.append(spec)
+            specs = [self.factory.best_single(keys[0], self.best_scope.get(),
+                                              start, end,
+                                              n_all if self.best_scope.get() == "all" else n_year)
+                     if len(keys) == 1 else
+                     self.factory.best_multi(keys, self.best_scope.get(),
+                                             start, end, n_all, n_year)]
+            specs = [spec for spec in specs if spec]
         else:
             keys = [k for k, v in self.activity_checks.items() if v.get()]
             year = self._selected_activity_year()
@@ -1158,22 +1404,14 @@ class GarminPlotDesignerGui(tk.Tk):
         return max(1, min(maximum, value))
 
     def refresh_preview(self):
-        if not hasattr(self, "preview_canvas"):
+        if not hasattr(self, "preview_holder"):
             return
-        for canvas in self.preview_canvases:
-            canvas.get_tk_widget().destroy()
-        self.preview_canvases = []
         for fig in self.preview_figs:
             try:
                 plt.close(fig)
             except Exception:
                 pass
-        self.preview_figs = []
-        for child in self.preview_inner.winfo_children():
-            child.destroy()
-
         specs = self.build_outputs()
-        self.preview_specs = specs
         if not specs:
             fig = Figure(figsize=(10, 3), facecolor=SURFACE)
             ax = fig.add_subplot(111)
@@ -1181,27 +1419,20 @@ class GarminPlotDesignerGui(tk.Tk):
             ax.text(0.5, 0.5, "Select at least one parameter to preview.",
                     ha="center", va="center", fontsize=13, color=TEXT_SECONDARY)
             specs = [("preview_empty", "Preview", fig)]
-        for _base, title, fig in specs:
-            self._embed_figure(title, fig)
-        self.preview_canvas.yview_moveto(0)
-
-    def _embed_figure(self, title, fig):
-        wrapper = ttk.Frame(self.preview_inner)
-        wrapper.pack(fill=tk.X, pady=(8, 4))
-        ttk.Label(wrapper, text=title, font=("Segoe UI", 10, "bold"),
-                  foreground=TEXT_PRIMARY).pack(anchor="w", padx=4)
-        canvas = FigureCanvasTkAgg(fig, master=wrapper)
-        canvas.get_tk_widget().pack(fill=tk.X)
-        canvas.draw()
-        self.preview_canvases.append(canvas)
-        self.preview_figs.append(fig)
+        self.preview_specs = specs
+        self.preview_figs = [spec[2] for spec in specs]
+        self.preview_index = 0
+        self._show_current()
 
     # ------------------------------------------------------------------ actions
     def generate(self):
         if self.factory is None or self.runs.empty:
             messagebox.showwarning("No data", "Load a Garmin CSV first.")
             return
-        specs = self.build_outputs()
+        specs = [spec for spec in self.preview_specs
+                 if spec[0] != "preview_empty"]
+        if not specs:
+            specs = self.build_outputs()
         if not specs:
             messagebox.showwarning("Nothing selected", "Select at least one parameter first.")
             return
@@ -1211,8 +1442,9 @@ class GarminPlotDesignerGui(tk.Tk):
         file_format = self.file_format.get()
         if file_format not in ("jpg", "png", "svg"):
             file_format = "jpg"
-        self.show_specs(specs)
         saved = 0
+        saved_names = []
+        errors = []
         used = set()
         for base, _title, fig in specs:
             path = os.path.join(output_dir, f"{base}_{stamp}.{file_format}")
@@ -1221,31 +1453,26 @@ class GarminPlotDesignerGui(tk.Tk):
                 path = os.path.join(output_dir, f"{base}_{stamp}_{index}.{file_format}")
                 index += 1
             used.add(path)
+            orig_size = self._orig_sizes.get(fig)
+            if orig_size is not None:
+                fig.set_size_inches(orig_size)
             try:
                 fig.savefig(path, bbox_inches="tight", dpi=200, facecolor=SURFACE)
                 saved += 1
-                self.log_line(f"Saved {os.path.basename(path)}")
+                saved_names.append(os.path.basename(path))
             except Exception as exc:
-                self.log_line(f"ERROR saving {base}: {exc}")
+                errors.append(f"{base}: {exc}")
+        # Figures were temporarily restored to their export size for saving;
+        # drop the cached canvas so the preview re-stretches to the GUI.
+        self._shown_fig = None
+        self._show_current()
         self.status.set(f"Saved {saved} plot(s) to {output_dir}")
-        self.log_line(f"Finished: {saved} plot(s) saved")
-
-    def show_specs(self, specs):
-        for canvas in self.preview_canvases:
-            canvas.get_tk_widget().destroy()
-        self.preview_canvases = []
-        for child in self.preview_inner.winfo_children():
-            child.destroy()
-        for fig in self.preview_figs:
-            try:
-                plt.close(fig)
-            except Exception:
-                pass
-        self.preview_figs = [fig for _base, _title, fig in specs]
-        self.preview_specs = specs
-        for _base, title, fig in specs:
-            self._embed_figure(title, fig)
-        self.preview_canvas.yview_moveto(0)
+        if saved_names:
+            message = (f"{saved} plot(s) saved to:\n{output_dir}\n\n"
+                       + "\n".join(saved_names))
+            if errors:
+                message += "\n\nErrors:\n" + "\n".join(errors)
+            messagebox.showinfo("Plots saved", message)
 
 
 if __name__ == "__main__":

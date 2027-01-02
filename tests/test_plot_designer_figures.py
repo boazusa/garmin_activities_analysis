@@ -93,6 +93,23 @@ def test_activity_multi(factory, tmp_path):
     _assert_spec(spec_d, tmp_path, "act_multi_d")
 
 
+# ------------------------------------------------------------- heatmap
+def test_activity_heatmap(factory, tmp_path):
+    for granularity in ("day", "month"):
+        for key in ("distance", "duration", "calories", "runs"):
+            spec = factory.activity_heatmap(key, granularity, 2021, 2026)
+            _assert_spec(spec, tmp_path, f"heat_{granularity}_{key}")
+
+
+# ---------------------------------------------------------- correlations
+def test_correlation_plots(factory, tmp_path):
+    spec = factory.correlation_plots(["pace_hr", "pace_cadence"], 2021, 2026)
+    _assert_spec(spec, tmp_path, "corr")
+    spec_all = factory.correlation_plots(
+        ["pace_hr", "pace_cadence", "pace_vo2", "hr_cadence"], 2021, 2026)
+    _assert_spec(spec_all, tmp_path, "corr_all")
+
+
 # ------------------------------------------------------------- longest
 def test_longest_period(factory, tmp_path):
     _assert_spec(factory.longest_period(2026, None, 5), tmp_path, "long_y")

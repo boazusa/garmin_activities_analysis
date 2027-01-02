@@ -394,6 +394,24 @@ ACTIVITY_METRICS = {
 }
 DEFAULT_ACTIVITY_METRICS = {"distance"}
 MONTH_NAMES = [calendar.month_abbr[m] for m in range(1, 13)]
+WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+# key: (title, unit, runs column or None for row count)
+HEATMAP_METRICS = {
+    "distance": ("Distance", "km", "distance"),
+    "duration": ("Duration", "h", "duration_min"),
+    "calories": ("Calories", "kcal", "calories"),
+    "runs": ("Runs", "count", None),
+}
+
+# key: (title, x column, y column, x unit, y unit)
+CORR_PAIRS = {
+    "pace_hr": ("Pace vs heart rate", "pace", "heart_rate", "min/km", "bpm"),
+    "pace_cadence": ("Pace vs cadence", "pace", "cadence", "min/km", "spm"),
+    "pace_vo2": ("Pace vs VO2 max", "pace", "vo2_max", "min/km", "ml/kg/min"),
+    "hr_cadence": ("Heart rate vs cadence", "heart_rate", "cadence",
+                   "bpm", "spm"),
+}
 
 
 def new_figure(width=13, height=7.5):
@@ -425,8 +443,37 @@ class FigureFactory:
 
     def __init__(self, runs):
         self.runs = runs
+        self._pr_cache = {}
 
     # ------------------------------------------------------------- yearly mode
+    def _pr_activity_ids(self, key):
+        """Activity ids whose segment time beat every earlier activity."""
+        if key in self._pr_cache:
+            return self._pr_cache[key]
+        _label, target_km, _color, _split_col, tolerance_km = BEST[key]
+        split_col = f"{key}_split_min"
+        runs = self.runs.sort_values("start", kind="mergesort")
+        split = runs[split_col]
+        has_split = split.notna() & (split > 0)
+        in_range = runs["distance"].between(
+            target_km - tolerance_km, target_km + tolerance_km
+        ) & (runs["duration_min"] > 0)
+        time = pd.Series(np.nan, index=runs.index, dtype=float)
+        time[has_split] = split[has_split]
+        estimated = in_range & ~has_split
+        time[estimated] = (runs.loc[estimated, "duration_min"]
+                           / runs.loc[estimated, "distance"] * target_km)
+        df = pd.DataFrame({
+            "start": runs["start"].to_numpy(),
+            "time": time.to_numpy(),
+            "activity_id": runs["activity_id"].astype(str).to_numpy(),
+        }).dropna(subset=["time"]).sort_values("start", kind="mergesort")
+        prev_min = df["time"].cummin().shift(1)
+        pr_ids = set(df.loc[df["time"] <= prev_min.fillna(np.inf),
+                            "activity_id"])
+        self._pr_cache[key] = pr_ids
+        return pr_ids
+
     def yearly_single(self, metric_key, start_year, end_year):
         title, ylabel, unit, column, color, kind = YEARLY_METRICS[metric_key]
         table = yearly_summary(self.runs, start_year, end_year)
@@ -547,6 +594,8 @@ class FigureFactory:
         fig, ax = new_figure(max(13, len(frame) * 0.38 + 7), 8)
         x = np.arange(len(frame))
         times = frame["time"].astype(float).to_numpy()
+        pr_ids = self._pr_activity_ids(key)
+        is_pr = frame["activity_id"].isin(pr_ids).to_numpy()
         ax.bar(x, times, width=0.66,
                color=_rank_gradient(BEST[key][2], times), edgecolor=SURFACE,
                linewidth=1.0, alpha=0.92)
@@ -556,11 +605,15 @@ class FigureFactory:
         step = max(1, int(np.ceil(len(frame) / 24)))
         for i, (_, row) in enumerate(frame.iterrows()):
             if annotate_all or i % step == 0 or i == len(frame) - 1:
-                marker = "~" if row["estimated"] else ""
+                marker = ("★" if is_pr[i] else "") + \
+                         ("~" if row["estimated"] else "")
                 ax.text(i, row["time"] + times.max() * 0.025,
                         f"{marker}{fmt_hhmmss(row['time'])}\n"
                         f"{fmt_pace(row['pace'])}",
                         ha="center", va="bottom", fontsize=7, color=TEXT_PRIMARY)
+        ax.text(0.99, 0.96, "★ personal record · ~ estimated",
+                transform=ax.transAxes, ha="right", va="top", fontsize=7.5,
+                color=TEXT_SECONDARY)
         date_labels = frame["start"].dt.strftime("%Y-%m-%d").tolist()
         ax.set_xticks(x)
         ax.set_xticklabels(date_labels,
@@ -610,6 +663,8 @@ class FigureFactory:
                 frame = frame.sort_values("time")
             x = np.arange(len(frame))
             times = frame["time"].astype(float).to_numpy()
+            pr_ids = self._pr_activity_ids(key)
+            is_pr = frame["activity_id"].isin(pr_ids).to_numpy()
             ax.bar(x, times, width=0.66,
                    color=_rank_gradient(BEST[key][2], times),
                    edgecolor=SURFACE, linewidth=1.0, alpha=0.92)
@@ -620,12 +675,16 @@ class FigureFactory:
             step = max(1, int(np.ceil(len(frame) / 24)))
             for i, (_, row) in enumerate(frame.iterrows()):
                 if annotate_all or i % step == 0 or i == len(frame) - 1:
-                    marker = "~" if row["estimated"] else ""
+                    marker = ("★" if is_pr[i] else "") + \
+                             ("~" if row["estimated"] else "")
                     ax.text(i, row["time"] + times.max() * 0.025,
                             f"{marker}{fmt_hhmmss(row['time'])}\n"
                             f"{fmt_pace(row['pace'])}",
                             ha="center", va="bottom", fontsize=6.5,
                             color=TEXT_PRIMARY)
+            ax.text(0.99, 0.96, "★ personal record · ~ estimated",
+                    transform=ax.transAxes, ha="right", va="top", fontsize=7,
+                    color=TEXT_SECONDARY)
             date_labels = frame["start"].dt.strftime("%Y-%m-%d").tolist()
             ax.set_xticks(x)
             ax.set_xticklabels(
@@ -729,8 +788,16 @@ class FigureFactory:
                 ax.invert_yaxis()
                 ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _p: fmt_pace(v)))
         else:
-            ax.bar(x, values, width=0.74, color=color, edgecolor=SURFACE,
-                   linewidth=0.9, alpha=0.92)
+            bars = ax.bar(x, values, width=0.74, color=color, edgecolor=SURFACE,
+                          linewidth=0.9, alpha=0.92)
+            if month is None:
+                drill_periods = [(year, m, None) for m in range(1, 13)]
+            else:
+                drill_periods = [(year, month, d)
+                                 for d in range(1, len(table) + 1)]
+            for patch in bars:
+                patch.set_picker(6)
+            fig._drill = {"bars": list(bars), "periods": drill_periods}
             nonzero = int((values > 0).sum())
             compact = nonzero > 18
             for xi, value in zip(x, values):
@@ -821,6 +888,197 @@ class FigureFactory:
                             hspace=0.35)
         return f"activity_{period_label}_metrics_chart", "Activity metrics (multi)", fig
 
+    # ------------------------------------------------------------- heatmap
+    def _period_daily_values(self, sub, metric_key, column):
+        if sub.empty:
+            return pd.Series(dtype=float)
+        daily = sub.groupby(sub["start"].dt.normalize())
+        if metric_key == "runs":
+            return daily.size().astype(float)
+        values = daily[column].sum().astype(float)
+        if metric_key == "duration":
+            values = values / 60.0  # minutes -> hours
+        return values
+
+    @staticmethod
+    def _heat_label(metric_key, value):
+        if metric_key == "distance":
+            return f"{value:,.1f}"
+        if metric_key == "duration":
+            return fmt_hm(value * 60)
+        if metric_key == "calories":
+            return f"{value:,.0f}"
+        return f"{int(round(value)):,}"
+
+    def activity_heatmap(self, metric_key, granularity, start_year, end_year):
+        title, unit, column = HEATMAP_METRICS[metric_key]
+        start = pd.Timestamp(start_year, 1, 1)
+        end = pd.Timestamp(end_year, 12, 31)
+        sub = self.runs[(self.runs["start"] >= start)
+                        & (self.runs["start"] <= end)]
+        if granularity == "month":
+            return self._heatmap_monthly(metric_key, title, unit, column,
+                                         sub, start_year, end_year)
+        # Daily cells overlap across multiple years; show a single year —
+        # the latest ("to") year of the selected range.
+        return self._heatmap_daily(metric_key, title, unit, column,
+                                   sub[sub["start"].dt.year == end_year],
+                                   end_year, end_year)
+
+    def _heatmap_monthly(self, metric_key, title, unit, column, sub,
+                         start_year, end_year):
+        years = list(range(start_year, end_year + 1))
+        if sub.empty:
+            table = pd.DataFrame(0.0, index=years, columns=range(1, 13))
+        else:
+            tmp = sub.copy()
+            tmp["year"] = tmp["start"].dt.year
+            tmp["month"] = tmp["start"].dt.month
+            if metric_key == "runs":
+                grouped = tmp.groupby(["year", "month"]).size().astype(float)
+            else:
+                grouped = tmp.groupby(["year", "month"])[column] \
+                    .sum().astype(float)
+                if metric_key == "duration":
+                    grouped = grouped / 60.0
+            table = grouped.unstack("month").reindex(
+                index=years, columns=range(1, 13), fill_value=0.0
+            ).fillna(0.0)
+        fig, ax = new_figure(12, max(4.5, 0.85 * len(years) + 2.0))
+        image = ax.imshow(table.to_numpy(), aspect="auto", cmap="YlOrRd")
+        for y, year in enumerate(years):
+            for m in range(1, 13):
+                value = float(table.loc[year, m])
+                if value > 0:
+                    ax.text(m - 1, y, self._heat_label(metric_key, value),
+                            ha="center", va="center", fontsize=8,
+                            fontweight="bold", color=TEXT_PRIMARY)
+        ax.set_xticks(range(12))
+        ax.set_xticklabels(MONTH_NAMES, fontsize=9, color=TEXT_SECONDARY)
+        ax.set_yticks(range(len(years)))
+        ax.set_yticklabels([str(y) for y in years], fontsize=9,
+                           color=TEXT_SECONDARY)
+        colorbar = fig.colorbar(image, ax=ax, fraction=0.03, pad=0.02)
+        colorbar.set_label(unit, color=TEXT_SECONDARY)
+        ax.set_title(f"{title} — monthly totals ({start_year}–{end_year})",
+                     loc="left", color=TEXT_PRIMARY, fontsize=13,
+                     fontweight="bold")
+        fig.subplots_adjust(left=0.08, right=0.92, top=0.90, bottom=0.10)
+        return (f"heatmap_{metric_key}_monthly_plot",
+                f"{title} heatmap (monthly)", fig)
+
+    def _heatmap_daily(self, metric_key, title, unit, column, sub,
+                       start_year, end_year):
+        start = pd.Timestamp(start_year, 1, 1)
+        end = pd.Timestamp(end_year, 12, 31)
+        dates = pd.date_range(start, end, freq="D")
+        values = self._period_daily_values(sub, metric_key, column) \
+            .reindex(dates, fill_value=0.0).to_numpy()
+        offset = int(dates[0].dayofweek)  # Monday = 0
+        ncols = int(np.ceil((len(dates) + offset) / 7))
+        matrix = np.zeros((7, ncols))
+        for i, value in enumerate(values):
+            matrix[dates[i].dayofweek, (i + offset) // 7] = value
+        fig, ax = new_figure(max(13.0, ncols * 0.30), 4.8)
+        image = ax.imshow(matrix, aspect="auto", cmap="YlOrRd")
+        vmax = float(values.max()) if len(values) else 0.0
+        for i, value in enumerate(values):
+            if value > 0:
+                label_color = "#ffffff" if vmax and value > 0.55 * vmax \
+                    else TEXT_PRIMARY
+                ax.text((i + offset) // 7, dates[i].dayofweek,
+                        self._heat_label(metric_key, value),
+                        ha="center", va="center", fontsize=6.5,
+                        fontweight="bold", color=label_color)
+        month_ticks, month_labels = [], []
+        for i, day in enumerate(dates):
+            if day.day == 1:
+                month_ticks.append((i + offset) // 7)
+                month_labels.append(
+                    f"{day.year}\n{day.strftime('%b')}"
+                    if day.month == 1 else day.strftime("%b"))
+        ax.set_xticks(month_ticks)
+        ax.set_xticklabels(month_labels, rotation=90, fontsize=6.5,
+                           color=TEXT_SECONDARY)
+        ax.set_yticks(range(7))
+        ax.set_yticklabels(WEEKDAY_NAMES, fontsize=8, color=TEXT_SECONDARY)
+        ax.tick_params(length=0)
+        for side in ax.spines.values():
+            side.set_visible(False)
+        colorbar = fig.colorbar(image, ax=ax, fraction=0.02, pad=0.02)
+        colorbar.set_label(f"{title} [{unit}]", color=TEXT_SECONDARY)
+        period = str(start_year) if start_year == end_year \
+            else f"{start_year}–{end_year}"
+        ax.set_title(f"{title} — daily totals ({period})",
+                     loc="left", color=TEXT_PRIMARY, fontsize=13,
+                     fontweight="bold")
+        fig.subplots_adjust(left=0.05, right=0.93, top=0.90, bottom=0.20)
+        return (f"heatmap_{metric_key}_daily_plot",
+                f"{title} heatmap (daily)", fig)
+
+    # ---------------------------------------------------------- correlations
+    def correlation_plots(self, keys, start_year, end_year):
+        sub = self.runs[(self.runs["start"].dt.year >= start_year)
+                        & (self.runs["start"].dt.year <= end_year)].copy()
+        sub["pace"] = sub["duration_min"] / sub["distance"]
+        date_min = sub["start"].min() if not sub.empty else pd.NaT
+        total_days = ((sub["start"].max() - date_min).total_seconds() / 86400.0
+                      if not sub.empty else 0.0)
+        n = len(keys)
+        rows = int(np.ceil(n / 2))
+        fig, axes = plt.subplots(rows, 2, figsize=(13, 4.3 * rows),
+                                 facecolor=SURFACE, squeeze=False)
+        mappable = None
+        for index, key in enumerate(keys):
+            ax = axes[index // 2, index % 2]
+            style_ax(ax)
+            title, x_col, y_col, x_unit, y_unit = CORR_PAIRS[key]
+            ax.set_title(title, loc="left", color=TEXT_PRIMARY, fontsize=11)
+            x = pd.to_numeric(sub[x_col], errors="coerce")
+            y = pd.to_numeric(sub[y_col], errors="coerce")
+            mask = x.notna() & y.notna() & (x > 0) & (y > 0)
+            if x_col == "pace":
+                # Walks misclassified as runs produce 8+ min/km outliers that
+                # compress the real running data; cap at 6:30 min/km.
+                mask &= x <= 6.5
+            if not mask.any():
+                ax.text(0.5, 0.5, "Not enough data", ha="center", va="center",
+                        fontsize=12, color=TEXT_SECONDARY)
+                ax.set_xticks([])
+                ax.set_yticks([])
+                continue
+            days = (sub.loc[mask, "start"] - date_min) \
+                .dt.total_seconds() / 86400.0
+            scatter = ax.scatter(x[mask], y[mask], c=days, cmap="viridis",
+                                 s=16, alpha=0.75, edgecolors="none")
+            if mappable is None:
+                mappable = scatter
+            ax.set_xlabel(f"{x_col} [{x_unit}]", color=TEXT_SECONDARY)
+            ax.set_ylabel(f"{y_col} [{y_unit}]", color=TEXT_SECONDARY)
+            if x_col == "pace":
+                ax.xaxis.set_major_formatter(
+                    plt.FuncFormatter(lambda v, _p: fmt_pace(v)))
+            if y_col == "pace":
+                ax.yaxis.set_major_formatter(
+                    plt.FuncFormatter(lambda v, _p: fmt_pace(v)))
+                ax.invert_yaxis()
+        for index in range(n, rows * 2):
+            axes[index // 2, index % 2].axis("off")
+        fig.suptitle(f"Correlations — {start_year}–{end_year}",
+                     color=TEXT_PRIMARY, fontsize=14, fontweight="bold")
+        fig.subplots_adjust(left=0.08, right=0.90, top=0.90, bottom=0.10,
+                            hspace=0.5, wspace=0.28)
+        if mappable is not None and pd.notna(date_min):
+            colorbar = fig.colorbar(mappable, ax=axes, location="right",
+                                    shrink=0.8, pad=0.03)
+            colorbar.set_label("Date", color=TEXT_SECONDARY)
+            ticks = np.linspace(0, total_days, 5)
+            colorbar.set_ticks(ticks)
+            colorbar.set_ticklabels([
+                (date_min + pd.Timedelta(days=float(t))).strftime("%Y-%m-%d")
+                for t in ticks])
+        return "correlations_plot", "Correlations", fig
+
     def longest_period(self, year, month, count):
         if month is None:
             sub = self.runs[self.runs["start"].dt.year == year]
@@ -883,6 +1141,12 @@ class GarminPlotDesignerGui(tk.Tk):
         # window manager re-assert the geometry (the drag/resize snap-back).
         self.update_idletasks()
         self.pack_propagate(False)
+        # Keyboard shortcuts: arrows navigate plots, Ctrl+G generates,
+        # Ctrl+O opens a CSV.
+        self.bind("<Left>", lambda _e: self._key_nav(-1))
+        self.bind("<Right>", lambda _e: self._key_nav(1))
+        self.bind("<Control-g>", lambda _e: self.generate())
+        self.bind("<Control-o>", lambda _e: self._open_csv())
 
     # ------------------------------------------------------------------ layout
     def _apply_style(self):
@@ -1011,7 +1275,9 @@ class GarminPlotDesignerGui(tk.Tk):
             modes, self.mode,
             (("Yearly attributes", "yearly"),
              ("Distance results", "distance"),
-             ("Activity", "activity")),
+             ("Activity", "activity"),
+             ("Heatmap", "heatmap"),
+             ("Correlations", "correlation")),
             self._on_mode, bold=True)
 
         self.param_frame = ttk.LabelFrame(self, text="Parameters", padding=8)
@@ -1086,9 +1352,74 @@ class GarminPlotDesignerGui(tk.Tk):
         # available space, so the plot always fills the preview area.
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
         canvas.draw()
+        canvas.mpl_connect("pick_event", self._on_pick)
         self.preview_canvas = canvas
         self.preview_fig = fig
         self._shown_fig = fig
+
+    # ------------------------------------------------------------- drill-down
+    def _on_pick(self, event):
+        fig = self.preview_fig
+        drill = getattr(fig, "_drill", None) if fig is not None else None
+        if not drill or event.artist not in drill["bars"]:
+            return
+        year, month, day = drill["periods"][drill["bars"].index(event.artist)]
+        mask = (self.runs["start"].dt.year == year) \
+            & (self.runs["start"].dt.month == month)
+        label = f"{calendar.month_name[month]} {year}"
+        if day is not None:
+            mask &= self.runs["start"].dt.day == day
+            label = f"{label}-{day:02d}"
+        runs = self.runs[mask].sort_values("start", ascending=False)
+        self._show_drilldown(label, runs)
+
+    def _show_drilldown(self, title, runs):
+        win = tk.Toplevel(self)
+        win.title(f"Activities — {title}")
+        win.geometry("860x440")
+        win.transient(self)
+        columns = ("date", "name", "km", "time", "pace", "kcal", "bpm")
+        headings = ("Date", "Activity", "km", "Time", "Pace min/km",
+                    "kcal", "bpm")
+        widths = (130, 220, 70, 90, 100, 80, 70)
+        tree = ttk.Treeview(win, columns=columns, show="headings")
+        for col, heading, width in zip(columns, headings, widths):
+            tree.heading(col, text=heading)
+            tree.column(col, width=width, anchor="w")
+        scrollbar = ttk.Scrollbar(win, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(10, 0), pady=10)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y, pady=10, padx=(0, 10))
+        if runs.empty:
+            tree.insert("", "end", values=("No activities", "", "", "", "",
+                                          "", ""))
+        for _, row in runs.iterrows():
+            pace = (row["duration_min"] / row["distance"]
+                    if row["distance"] > 0 else np.nan)
+            tree.insert("", "end", values=(
+                row["start"].strftime("%Y-%m-%d %H:%M"),
+                str(row.get("activity", ""))[:32],
+                f"{row['distance']:.2f}",
+                fmt_hhmmss(row["duration_min"]),
+                fmt_pace(pace) if pd.notna(pace) and pace > 0 else "-",
+                f"{row['calories']:.0f}" if pd.notna(row["calories"]) else "-",
+                f"{row['heart_rate']:.0f}"
+                if pd.notna(row["heart_rate"]) else "-",
+            ))
+        tk.Label(win, text=f"{len(runs)} activit"
+                 f"{'y' if len(runs) == 1 else 'ies'}",
+                 bg=BG, fg=MUTED, font=("Segoe UI", 9)).pack(
+            side=tk.BOTTOM, pady=6)
+
+    def _key_nav(self, step):
+        focused = self.focus_get()
+        if focused is not None and focused.winfo_class() in (
+                "TEntry", "TSpinbox", "TCombobox", "Entry", "Spinbox"):
+            return
+        if step < 0:
+            self._show_prev()
+        else:
+            self._show_next()
 
     def _build_params(self):
         for child in self.param_frame.winfo_children():
@@ -1098,6 +1429,10 @@ class GarminPlotDesignerGui(tk.Tk):
             self._build_yearly_params()
         elif mode == "distance":
             self._build_distance_params()
+        elif mode == "heatmap":
+            self._build_heatmap_params()
+        elif mode == "correlation":
+            self._build_correlation_params()
         else:
             self._build_activity_params()
         self.refresh_preview()
@@ -1243,6 +1578,44 @@ class GarminPlotDesignerGui(tk.Tk):
                   foreground=MUTED).pack(anchor="w", pady=(4, 0))
         self._on_activity_granularity()
 
+    def _build_heatmap_params(self):
+        row = ttk.Frame(self.param_frame)
+        row.pack(fill=tk.X)
+        self._year_combos(row)
+        self.heatmap_granularity = tk.StringVar(value="day")
+        self._pushed_buttons(
+            row, self.heatmap_granularity,
+            (("Daily", "day"), ("Monthly", "month")),
+            self.refresh_preview)
+        ttk.Label(row, text="Metric", foreground=MUTED).pack(
+            side=tk.LEFT, padx=(10, 4))
+        self.heatmap_metric = tk.StringVar(value="distance")
+        self._pushed_buttons(
+            row, self.heatmap_metric,
+            tuple((HEATMAP_METRICS[key][0], key) for key in HEATMAP_METRICS),
+            self.refresh_preview)
+        ttk.Label(self.param_frame,
+                  text="Daily view shows the latest ('to') year only",
+                  foreground=MUTED).pack(anchor="w", pady=(4, 0))
+
+    def _build_correlation_params(self):
+        row = ttk.Frame(self.param_frame)
+        row.pack(fill=tk.X)
+        self._year_combos(row)
+        checks = ttk.Frame(self.param_frame)
+        checks.pack(fill=tk.X, pady=(6, 0))
+        self.corr_checks = {}
+        for index, key in enumerate(CORR_PAIRS):
+            var = tk.BooleanVar(value=key in {"pace_hr", "pace_cadence"})
+            self.corr_checks[key] = var
+            cell = ttk.Frame(checks)
+            cell.grid(row=0, column=index, sticky="w", padx=8)
+            ttk.Checkbutton(cell, text=CORR_PAIRS[key][0], variable=var,
+                            command=self.refresh_preview).pack(side=tk.LEFT)
+        ttk.Label(self.param_frame,
+                  text="One point per activity, coloured by date",
+                  foreground=MUTED).pack(anchor="w", pady=(4, 0))
+
     # ------------------------------------------------------------------ data
     def _open_csv(self):
         path = filedialog.askopenfilename(
@@ -1382,6 +1755,18 @@ class GarminPlotDesignerGui(tk.Tk):
                      self.factory.best_multi(keys, self.best_scope.get(),
                                              start, end, n_all, n_year)]
             specs = [spec for spec in specs if spec]
+        elif mode == "heatmap":
+            start, end = self._selected_years()
+            specs.append(self.factory.activity_heatmap(
+                self.heatmap_metric.get(), self.heatmap_granularity.get(),
+                start, end))
+        elif mode == "correlation":
+            keys = [k for k, v in self.corr_checks.items() if v.get()]
+            if keys:
+                start, end = self._selected_years()
+                spec = self.factory.correlation_plots(keys, start, end)
+                if spec:
+                    specs.append(spec)
         else:
             keys = [k for k, v in self.activity_checks.items() if v.get()]
             year = self._selected_activity_year()

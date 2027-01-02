@@ -9,7 +9,15 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _display_available():
+    if sys.platform == "win32":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 GUI_SCRIPT = textwrap.dedent(
     """
@@ -56,6 +64,8 @@ GUI_SCRIPT = textwrap.dedent(
 ) % {"project": PROJECT_DIR.replace("\\", "\\\\")}
 
 
+@pytest.mark.skipif(not _display_available(),
+                    reason="no display available (headless environment)")
 def test_plot_designer_gui_smoke():
     python = os.path.join(PROJECT_DIR, "venv", "Scripts", "python.exe")
     if not os.path.exists(python):

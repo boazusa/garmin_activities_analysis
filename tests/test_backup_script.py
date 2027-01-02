@@ -18,4 +18,6 @@ def test_project_dirs_are_not_excluded():
 
 
 def test_source_dir_is_project_root():
-    assert backup.SOURCE_DIR.endswith("Garmin_analysis_app")
+    import os
+    expected = os.path.dirname(os.path.abspath(backup.__file__))
+    assert os.path.normpath(backup.SOURCE_DIR) == os.path.normpath(expected)
